@@ -1,0 +1,67 @@
+# 📄 Git Connection Troubleshooting Document
+
+## 🛑 Problem
+- Running `git remote -v` shows a blank screen.  
+- Local project folder (`CodeIgniter_Project`) is not connected to any GitHub repository.  
+- Mistyped commands like `gti status` instead of `git status` caused confusion.  
+
+---
+
+## 🔍 Root Cause
+- No remote repository (`origin`) was set for the local Git project.  
+- Git was initialized locally, but not linked to GitHub.  
+
+---
+
+## ✅ Resolution Steps
+1. Create a GitHub Repository
+   - Go to GitHub → click New Repository → name it `CodeIgniter_Project`.  
+   - Leave it empty (no README, no license).  
+
+2. Link Local Folder to GitHub
+   ```bash
+   git remote add origin https://github.com/your-username/CodeIgniter_Project.git
+   git branch -M main
+   git push -u origin main
+   ```
+
+3. Verify Connection
+   ```bash
+   git remote -v
+   ```
+   Expected output:
+   ```
+   origin  https://github.com/your-username/CodeIgniter_Project.git (fetch)
+   origin  https://github.com/your-username/CodeIgniter_Project.git (push)
+   ```
+
+4. Check Branch Sync
+   ```bash
+   git status
+   ```
+   Should show:
+   ```
+   On branch main
+   Your branch is up to date with 'origin/main'.
+   ```
+
+---
+
+## 🧭 Preventive Tips
+- Always type `git` correctly (not `gti`).  
+- Run `git remote -v` after setup to confirm connection.  
+- Commit and push regularly to keep GitHub updated.  
+- Use SSH keys or GitHub token for authentication to avoid repeated login prompts.  
+
+---
+
+# ✅ Quick Reference Table
+| Problem | Cause | Resolution |
+|---------|-------|------------|
+| Blank `git remote -v` | No remote linked | `git remote add origin ...` |
+| Command not found (`gti`) | Typo | Use correct `git` command |
+| Branch mismatch | Local branch not set | `git branch -M main` |
+| Push fails | No upstream | `git push -u origin main` |
+
+---
+
