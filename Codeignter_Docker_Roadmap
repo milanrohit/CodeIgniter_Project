@@ -1,0 +1,140 @@
+To run CodeIgniter with Docker Desktop, you’ll containerize the entire stack (PHP + Apache + CodeIgniter + MySQL + Composer + frontend assets). This way, you don’t need to install anything locally — Docker handles it all.
+
+---
+
+# 🐳 Step‑by‑Step Guide: CodeIgniter in Docker
+
+## 📂 1. Project Structure
+Organize your project like this:
+```
+/project-root
+  ├── application/        # CodeIgniter core
+  ├── public/             # CSS, JS, Bootstrap
+  ├── composer.json       # PHP dependencies
+  ├── Dockerfile          # PHP + Apache + CI
+  ├── docker-compose.yml  # Services orchestration
+```
+
+---
+
+## ⚙️ 2. Dockerfile (CI + PHP + Composer)
+```dockerfile
+FROM php:8.2-apache
+
+# Enable PHP extensions
+RUN docker-php-ext-install mysqli pdo pdo_mysql
+
+# Install Composer inside container
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+# Copy CodeIgniter project
+COPY . /var/www/html/
+
+WORKDIR /var/www/html/
+
+# Enable Apache rewrite for CI routes
+RUN a2enmod rewrite
+
+# Install PHP dependencies
+RUN composer install
+```
+
+---
+
+## 🛠 3. docker-compose.yml (App + DB + Frontend)
+```yaml
+version: '3.8'
+services:
+  app:
+    build: .
+    container_name: ci_app
+    ports:
+      - "8080:80"
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      - db
+
+  db:
+    image: mysql:8.0
+    container_name: ci_db
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: codeigniter_db
+      MYSQL_USER: ci_user
+      MYSQL_PASSWORD: ci_pass
+    ports:
+      - "3306:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+
+  node:
+    image: node:20
+    container_name: ci_node
+    working_dir: /var/www/html/public
+    volumes:
+      - ./public:/var/www/html/public
+    command: ["npm", "install"]
+
+volumes:
+  db_data:
+```
+
+- `app` → PHP + Apache + CodeIgniter + Composer  
+- `db` → MySQL database  
+- `node` → optional container for Bootstrap/CSS/JS builds  
+
+---
+
+## 🔑 4. Configure CodeIgniter Database
+Edit `application/config/database.php`:
+```php
+'hostname' => 'db',
+'username' => 'ci_user',
+'password' => 'ci_pass',
+'database' => 'codeigniter_db',
+```
+
+---
+
+## 🚀 5. Run Project with Docker Desktop
+- Build and start:
+  ```bash
+  docker-compose up -d --build
+  ```
+- Access app: `http://localhost:8080`
+- Stop containers:
+  ```bash
+  docker-compose down
+  ```
+
+---
+
+## 🌍 6. Portability
+- Push repo to GitHub.
+- On any machine with Docker Desktop:
+  ```bash
+  git clone https://github.com/your-username/your-repo.git
+  cd your-repo
+  docker-compose up -d --build
+  ```
+- Works on Windows, macOS, Linux, or cloud servers.
+
+---
+
+# ✅ Checklist Summary
+| Step | Deliverable |
+|------|-------------|
+| Init | CodeIgniter + Composer project |
+| Dockerfile | PHP + Apache + CI + Composer |
+| Compose | App + MySQL + Node (Bootstrap) |
+| Config | Database connection in CI |
+| Run Anywhere | `docker-compose up -d` |
+| Deploy | GitHub + server setup |
+
+---
+
+👉 You can explore Dockerized CodeIgniter, Composer integration, Bootstrap setup, or MySQL in Docker.  
+
+Would you like me to prepare a ready-to-use GitHub template repo with all these files included, so you can just clone and run it without writing configs manually?
