@@ -1,0 +1,15 @@
+.
+ |-- application
+ | |-- config
+ | | |-- database.php
+ |-- Codeignter_Docker_Roadmap
+ |-- composer.json
+ |-- composer.lock
+ |-- docker-compose.yml
+ |-- Dockerfile
+ |-- problems_solutions
+ |-- project.tree
+ |-- public
+ | |-- package-lock.json
+ |-- scripts
+ | |-- bootstrap-project.sh

@@ -1,67 +1,680 @@
-# 📄 Git Connection Troubleshooting Document
+# CodeIgniter Docker CI/CD — Full Setup, Troubleshooting, Automation, and Best Practices
 
-## 🛑 Problem
-- Running `git remote -v` shows a blank screen.  
-- Local project folder (`CodeIgniter_Project`) is not connected to any GitHub repository.  
-- Mistyped commands like `gti status` instead of `git status` caused confusion.  
+Summary  
+This document is a complete, standalone guide to build, test, and deploy a CodeIgniter PHP application using Docker and GitHub Actions. It enforces code quality with PHP_CodeSniffer, PHP‑CS‑Fixer, and PHPStan, runs all Composer and PHP operations inside Docker (no local PHP required), and provides a reproducible CI/CD flow from development to production.
 
----
-
-## 🔍 Root Cause
-- No remote repository (`origin`) was set for the local Git project.  
-- Git was initialized locally, but not linked to GitHub.  
-
----
-
-## ✅ Resolution Steps
-1. Create a GitHub Repository
-   - Go to GitHub → click New Repository → name it `CodeIgniter_Project`.  
-   - Leave it empty (no README, no license).  
-
-2. Link Local Folder to GitHub
-   ```bash
-   git remote add origin https://github.com/your-username/CodeIgniter_Project.git
-   git branch -M main
-   git push -u origin main
-   ```
-
-3. Verify Connection
-   ```bash
-   git remote -v
-   ```
-   Expected output:
-   ```
-   origin  https://github.com/your-username/CodeIgniter_Project.git (fetch)
-   origin  https://github.com/your-username/CodeIgniter_Project.git (push)
-   ```
-
-4. Check Branch Sync
-   ```bash
-   git status
-   ```
-   Should show:
-   ```
-   On branch main
-   Your branch is up to date with 'origin/main'.
-   ```
+Quick start (three most important commands)  
+```bash
+docker compose up --build
+docker compose run --rm app composer install
+docker compose run --rm app ./vendor/bin/php-cs-fixer fix
+```
 
 ---
 
-## 🧭 Preventive Tips
-- Always type `git` correctly (not `gti`).  
-- Run `git remote -v` after setup to confirm connection.  
-- Commit and push regularly to keep GitHub updated.  
-- Use SSH keys or GitHub token for authentication to avoid repeated login prompts.  
+## 1. Title and Overview
+
+### Project summary  
+A reproducible, containerized development and CI/CD pipeline for a CodeIgniter 3 application. Developers run and test everything inside Docker; CI builds and publishes container images and deploys to a production server via SSH.
+
+### High‑level CI/CD flow (textual)  
+1. Developer codes locally; pre‑commit hook runs auto‑fix and checks inside Docker.  
+2. Push to GitHub triggers CI: build image, run tests and static analysis, push image to registry.  
+3. CI deploys to production server (SSH) by pulling the image and restarting the compose stack.  
+4. Health checks and monitoring validate the deployment; rollback if needed.
 
 ---
 
-# ✅ Quick Reference Table
-| Problem | Cause | Resolution |
-|---------|-------|------------|
-| Blank `git remote -v` | No remote linked | `git remote add origin ...` |
-| Command not found (`gti`) | Typo | Use correct `git` command |
-| Branch mismatch | Local branch not set | `git branch -M main` |
-| Push fails | No upstream | `git push -u origin main` |
+## 2. Goals
+
+- Reproducible development environment using Docker.  
+- Enforce code quality automatically (pre‑commit + CI).  
+- Run Composer and PHP tools only inside containers.  
+- Build and publish container images from CI.  
+- Deploy automatically to production with safe rollback and monitoring.
 
 ---
 
+## 3. Technology Stack
+
+| Category | Tool / Version |
+|---|---|
+| Framework | CodeIgniter 3.1.x |
+| Language | PHP 8.2 (in container) |
+| Web server | Apache (php:8.2-apache) |
+| Dependency manager | Composer 2 (in container) |
+| Database | MySQL 8.0 (or managed service) |
+| Containerization | Docker, Docker Compose v2+ |
+| Registry | GitHub Container Registry (GHCR) or Docker Hub |
+| CI/CD | GitHub Actions |
+| Code quality | PHP_CodeSniffer, PHP-CS-Fixer, PHPStan |
+| Monitoring | UptimeRobot, Docker logs, optional Prometheus/Grafana |
+| Dev tools | Git, VS Code, Git Bash |
+
+---
+
+## 4. Repository Layout
+
+```
+CodeIgniter_Project/
+├─ application/                # CodeIgniter app (controllers, models, views)
+├─ system/                     # CodeIgniter core
+├─ public/                     # Public web root (index.php, assets)
+├─ Dockerfile                  # Production-ready Dockerfile
+├─ docker-compose.yml          # Development compose file
+├─ composer.json
+├─ composer.lock
+├─ phpcs.xml
+├─ .php-cs-fixer.dist.php
+├─ phpstan.neon
+├─ .github/workflows/
+│  └─ code-quality-and-deploy.yml
+├─ .git/hooks/pre-commit       # (installed via scripts/install-hooks.sh)
+├─ scripts/
+│  ├─ install-hooks.sh
+│  └─ ci-deploy-rollback.sh
+└─ DOCS/CI_CD_SETUP.md         # This document
+```
+
+Each top-level file is described inline where relevant in this document.
+
+---
+
+## 5. Dockerfile (production‑ready)
+
+> This Dockerfile installs zip/unzip and Composer before running Composer. For first builds use `composer install --no-interaction --prefer-dist`. After a valid `composer.lock` exists, switch to `composer install --no-dev --optimize-autoloader` for production images.
+
+```dockerfile
+# Dockerfile
+FROM php:8.2-apache
+
+# Install system packages and zip support (before Composer)
+RUN apt-get update && apt-get install -y \
+    libzip-dev \
+    zip \
+    unzip \
+    git \
+ && docker-php-ext-install zip \
+ && rm -rf /var/lib/apt/lists/*
+
+# Install required PHP extensions
+RUN docker-php-ext-install mysqli pdo pdo_mysql opcache
+
+# Copy composer binary from official composer image
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+# Copy application files
+COPY . /var/www/html/
+WORKDIR /var/www/html/
+
+# Enable Apache rewrite for CodeIgniter routes
+RUN a2enmod rewrite
+
+# Install PHP dependencies (first build: generate composer.lock if missing)
+RUN composer install --no-interaction --prefer-dist
+
+# For production builds (after composer.lock exists), use:
+# RUN composer install --no-interaction --prefer-dist --no-dev --optimize-autoloader
+
+EXPOSE 80
+CMD ["apache2-foreground"]
+```
+
+Notes
+- Keep `COPY --from=composer:2` before any `RUN composer` steps.  
+- Rebuild with `docker compose build --no-cache` after Dockerfile changes.
+
+---
+
+## 6. docker-compose.yml (development)
+
+```yaml
+# docker-compose.yml
+version: '3.8'
+services:
+  app:
+    build: .
+    ports:
+      - "8080:80"
+    volumes:
+      - ./:/var/www/html:cached
+    environment:
+      - APP_ENV=development
+    depends_on:
+      - db
+
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: codeigniter
+    volumes:
+      - db_data:/var/lib/mysql
+
+volumes:
+  db_data:
+```
+
+Usage notes
+- Start dev environment: `docker compose up --build`.  
+- Access app at `http://localhost:8080`.  
+- Composer and dev tools run inside `app` container.
+
+---
+
+## 7. One‑time dev tools installation (inside Docker)
+
+Run this once to add dev tools to the project (updates `composer.json` and `composer.lock` on host):
+
+```bash
+docker compose run --rm app composer require --dev \
+  squizlabs/php_codesniffer \
+  friendsofphp/php-cs-fixer \
+  phpstan/phpstan
+```
+
+Explanation
+- `--rm` removes the temporary container after the command finishes.  
+- Commit `composer.json` and `composer.lock` after this step.
+
+---
+
+## 8. Code Quality Tools: configuration files
+
+### `phpcs.xml`
+```xml
+<?xml version="1.0"?>
+<ruleset name="Project Rules">
+  <description>Project coding standard</description>
+  <rule ref="PSR12"/>
+  <file>application</file>
+  <exclude-pattern>application/cache/*</exclude-pattern>
+</ruleset>
+```
+
+### `.php-cs-fixer.dist.php`
+```php
+<?php
+$finder = PhpCsFixer\Finder::create()
+    ->in(__DIR__ . '/application')
+    ->exclude('cache');
+
+return (new PhpCsFixer\Config())
+    ->setRules([
+        '@PSR12' => true,
+        'array_syntax' => ['syntax' => 'short'],
+        'no_unused_imports' => true,
+    ])
+    ->setFinder($finder);
+```
+
+### `phpstan.neon`
+```neon
+parameters:
+  level: 5
+  paths:
+    - application
+  excludePaths:
+    - application/cache/*
+```
+
+Recommended rules and strategy
+- Use PSR‑12 as baseline.  
+- Start PHPStan at a low level (0–2) for legacy code, increase to 5+ as code improves.  
+- Run PHP‑CS‑Fixer in pre‑commit to auto‑fix style; run PHP_CodeSniffer and PHPStan in CI.
+
+---
+
+## 9. Git pre‑commit hook (Dockerized)
+
+### `.git/hooks/pre-commit`
+```bash
+#!/bin/sh
+# .git/hooks/pre-commit
+# Runs code style fixes and checks inside Docker
+
+# Stash unstaged changes so checks run against staged files only
+git stash -q --keep-index
+
+# Auto-fix staged PHP files
+echo "Running php-cs-fixer (auto-fix) inside Docker..."
+docker compose run --rm app ./vendor/bin/php-cs-fixer fix --config=.php-cs-fixer.dist.php --using-cache=no
+
+# Run phpcs to detect remaining style violations
+echo "Running phpcs inside Docker..."
+docker compose run --rm app ./vendor/bin/phpcs --standard=phpcs.xml || STATUS=1
+
+# Run phpstan for static analysis
+echo "Running phpstan inside Docker..."
+docker compose run --rm app ./vendor/bin/phpstan analyse -l 5 application || STATUS=1
+
+# Restore stashed changes
+git stash pop -q
+
+# If any check failed, prevent commit
+if [ -n "$STATUS" ]; then
+  echo "Pre-commit checks failed. Fix issues and try again."
+  exit 1
+fi
+
+echo "Pre-commit checks passed."
+exit 0
+```
+
+Make executable:
+```bash
+chmod +x .git/hooks/pre-commit
+```
+
+### `scripts/install-hooks.sh`
+```bash
+#!/bin/sh
+# scripts/install-hooks.sh
+cp scripts/git-hooks/pre-commit .git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit
+echo "Git hooks installed."
+```
+
+Notes
+- Provide `scripts/install-hooks.sh` so new clones can install hooks easily.  
+- Consider using a Git hook manager (Husky-like) if cross-platform support is needed.
+
+---
+
+## 10. Developer workflow (cheat sheet)
+
+Start dev environment
+```bash
+docker compose up --build
+```
+
+Install dev tools (one time)
+```bash
+docker compose run --rm app composer require --dev \
+  squizlabs/php_codesniffer friendsofphp/php-cs-fixer phpstan/phpstan
+```
+
+Run auto‑fix
+```bash
+docker compose run --rm app ./vendor/bin/php-cs-fixer fix
+```
+
+Run style checks
+```bash
+docker compose run --rm app ./vendor/bin/phpcs --standard=phpcs.xml
+```
+
+Run static analysis
+```bash
+docker compose run --rm app ./vendor/bin/phpstan analyse -l 5 application
+```
+
+Add dependency (inside Docker)
+```bash
+docker compose run --rm app composer require vendor/package
+```
+
+Rebuild container
+```bash
+docker compose build --no-cache
+```
+
+Run Composer install (inside Docker)
+```bash
+docker compose run --rm app composer install --no-interaction --prefer-dist
+```
+
+---
+
+## 11. GitHub Actions CI/CD workflow
+
+Create `.github/workflows/code-quality-and-deploy.yml`:
+
+```yaml
+name: CI Build and Deploy
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_NAME: ghcr.io/${{ github.repository }}:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v2
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE_NAME }}
+
+      - name: Run code quality checks inside built image
+        run: |
+          docker run --rm ${{ env.IMAGE_NAME }} ./vendor/bin/phpcs --standard=phpcs.xml
+          docker run --rm ${{ env.IMAGE_NAME }} ./vendor/bin/phpstan analyse -l 5 application
+
+  deploy:
+    needs: build-test-publish
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Deploy to server via SSH
+        uses: appleboy/ssh-action@v0.1.8
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          script: |
+            cd ${{ secrets.APP_DIR }}
+            docker pull ghcr.io/${{ github.repository }}:latest
+            docker compose down
+            docker compose up -d --no-deps --build
+            docker image prune -f
+```
+
+Required GitHub Secrets
+- `SSH_HOST` — production server host.  
+- `SSH_USER` — SSH user.  
+- `SSH_KEY` — private SSH key (PEM format).  
+- `APP_DIR` — application directory on server.  
+- Optionally: `CR_PAT` or use `GITHUB_TOKEN` for GHCR.
+
+Notes
+- To use Docker Hub, change registry login and image tags accordingly.  
+- For cloud providers (ECS, GKE, App Platform), replace SSH deploy step with provider‑specific actions.
+
+---
+
+## 12. Production deployment on server
+
+### Server preparation (recommended)
+1. Provision Ubuntu 22.04 LTS.  
+2. Install Docker and Docker Compose.  
+3. Create a non‑root user and add to `docker` group.  
+4. Place `docker-compose.yml` and `.env` on server.  
+5. Add SSH public key for CI deploy user.  
+6. Configure firewall to allow required ports.
+
+### Example production `docker-compose.yml`
+```yaml
+version: '3.8'
+services:
+  app:
+    image: ghcr.io/your-org/CodeIgniter_Project:latest
+    restart: always
+    ports:
+      - "80:80"
+    environment:
+      - APP_ENV=production
+    volumes:
+      - ./uploads:/var/www/html/uploads
+
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: securepassword
+      MYSQL_DATABASE: codeigniter
+    volumes:
+      - db_data:/var/lib/mysql
+
+volumes:
+  db_data:
+```
+
+### Manual deploy and rollback commands
+Deploy latest
+```bash
+ssh user@server
+cd /path/to/app
+docker pull ghcr.io/your-org/CodeIgniter_Project:latest
+docker compose down
+docker compose up -d --no-deps --build
+```
+
+Rollback to a specific tag
+```bash
+docker pull ghcr.io/your-org/CodeIgniter_Project:previous-tag
+docker compose down
+# update docker-compose.yml to use previous-tag or run:
+docker run --rm ghcr.io/your-org/CodeIgniter_Project:previous-tag
+docker compose up -d
+```
+
+---
+
+## 13. Health checks, monitoring, and rollback
+
+### Health endpoint
+- Implement `/health` that returns HTTP 200 and basic app status (DB connectivity, cache).  
+- Use this endpoint for load balancer or uptime checks.
+
+### Monitoring options
+- Basic: UptimeRobot + `docker logs`.  
+- Advanced: Prometheus + Grafana for metrics; ELK stack or hosted log aggregation for logs; APM (New Relic, Datadog) for traces.
+
+### Rollback best practices
+- Tag images with semantic versions (e.g., `v1.2.3`) and keep previous tags.  
+- Automate health checks post‑deploy; if checks fail, trigger rollback to previous tag.  
+- Keep DB migrations reversible or use migration strategies that support rollbacks.
+
+---
+
+## 14. Security and best practices
+
+- Secrets: store in GitHub Secrets or a secrets manager; never commit secrets.  
+- Least privilege: run containers with non‑root user where possible.  
+- Image scanning: enable vulnerability scanning for images (GHCR or third‑party).  
+- Backups: schedule DB backups and store offsite.  
+- Immutable tags: avoid `latest` for critical releases; use versioned tags.  
+- Remove dev dependencies: in production image use `composer install --no-dev --optimize-autoloader`.  
+- Network: restrict access to DB and internal services via firewall or private network.
+
+---
+
+## 15. Troubleshooting appendix
+
+Each entry: error message, root cause, permanent fix (commands/snippets).
+
+### 1. `'php' is not recognized` on Windows  
+Error
+```
+php: command not found
+```
+Root cause  
+Composer was run on Windows where PHP is not installed.  
+Permanent fix  
+Run Composer inside Docker:
+```bash
+docker compose run --rm app composer install
+```
+
+### 2. `composer: not found` during Docker build  
+Error
+```
+/bin/sh: 1: composer: not found
+```
+Root cause  
+`COPY --from=composer:2 /usr/bin/composer /usr/bin/composer` appears after `RUN composer ...`.  
+Permanent fix  
+Ensure Composer is copied before running it in Dockerfile:
+```dockerfile
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+RUN composer install --no-interaction --prefer-dist
+```
+
+### 3. `The zip extension and unzip/7z commands are both missing`  
+Error
+```
+Failed to download ... The zip extension and unzip/7z commands are both missing, skipping.
+```
+Root cause  
+ZIP support not installed before Composer runs.  
+Permanent fix  
+Install zip/unzip and PHP zip extension before Composer:
+```dockerfile
+RUN apt-get update && apt-get install -y libzip-dev zip unzip \
+ && docker-php-ext-install zip
+```
+
+### 4. `./composer.lock does not contain valid JSON`  
+Error
+```
+"./composer.lock" does not contain valid JSON
+```
+Root cause  
+Corrupted `composer.lock` file in project.  
+Permanent fix  
+Delete corrupted lock file and let Docker regenerate it:
+```bash
+rm -f composer.lock
+docker compose build --no-cache
+docker compose run --rm app composer install --no-interaction --prefer-dist
+# Commit the new composer.lock
+git add composer.lock
+git commit -m "Regenerate composer.lock"
+```
+
+### 5. `bash: RUN: command not found`  
+Error
+```
+bash: RUN: command not found
+```
+Root cause  
+`RUN` is a Dockerfile instruction, not a shell command.  
+Permanent fix  
+Use `RUN` inside Dockerfile; to execute composer locally inside container use:
+```bash
+docker compose run --rm app composer install
+```
+
+### 6. `which: no php in PATH` when running composer locally  
+Error
+```
+which: no php in PATH
+php: command not found
+```
+Root cause  
+Composer invoked on host without PHP in PATH.  
+Permanent fix  
+Always run Composer inside Docker:
+```bash
+docker compose run --rm app composer require --dev squizlabs/php_codesniffer
+```
+
+---
+
+## 16. Checklist before first production release
+
+- [ ] `composer.lock` exists and is committed.  
+- [ ] Production Dockerfile uses `composer install --no-dev --optimize-autoloader`.  
+- [ ] Dev dependencies are not included in production image.  
+- [ ] Health endpoint implemented and reachable.  
+- [ ] Backups configured for database.  
+- [ ] Monitoring and alerting configured (uptime, logs).  
+- [ ] Secrets stored in GitHub Secrets or secrets manager.  
+- [ ] Image scanning enabled for registry.  
+- [ ] CI pipeline green for main branch.  
+- [ ] Rollback procedure documented and tested.
+
+---
+
+## 17. Appendix: useful scripts and helper files
+
+### `scripts/install-hooks.sh`
+```bash
+#!/bin/sh
+# scripts/install-hooks.sh
+mkdir -p .git/hooks
+cp scripts/git-hooks/pre-commit .git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit
+echo "Git hooks installed."
+```
+
+### `scripts/ci-deploy-rollback.sh` (example)
+```bash
+#!/bin/sh
+# scripts/ci-deploy-rollback.sh
+# Usage: ./ci-deploy-rollback.sh ghcr.io/your-org/CodeIgniter_Project:previous-tag /path/to/app
+IMAGE=$1
+APP_DIR=$2
+
+ssh deploy@server <<EOF
+cd $APP_DIR
+docker pull $IMAGE
+docker compose down
+# Update docker-compose.yml or run with image override
+docker compose up -d
+EOF
+```
+
+### `README` snippet for onboarding developers
+```md
+# Getting started
+
+1. Install Docker and Docker Compose.
+2. Clone repository.
+3. Run `scripts/install-hooks.sh` to install Git hooks.
+4. Start dev environment:
+   docker compose up --build
+5. Install dev tools (one time):
+   docker compose run --rm app composer require --dev squizlabs/php_codesniffer friendsofphp/php-cs-fixer phpstan/phpstan
+6. Run auto-fix:
+   docker compose run --rm app ./vendor/bin/php-cs-fixer fix
+7. Run checks:
+   docker compose run --rm app ./vendor/bin/phpcs --standard=phpcs.xml
+   docker compose run --rm app ./vendor/bin/phpstan analyse -l 5 application
+```
+
+---
+
+## 18. Final recommendations and next steps
+
+- Add automated DB migrations in CI and run them with caution during deploys.  
+- Implement blue/green or canary deployments for zero‑downtime releases.  
+- Integrate APM (New Relic, Datadog) for performance monitoring.  
+- Add automated security scanning (Snyk, Trivy) in CI.  
+- Host documentation (this file) in `DOCS/CI_CD_SETUP.md` and keep it updated with any pipeline changes.
+
+---
+
+## Printable Release Readiness Checklist (one page)
+
+```
+Release Readiness Checklist
+---------------------------
+[ ] composer.lock committed
+[ ] Production Dockerfile uses --no-dev --optimize-autoloader
+[ ] Dev dependencies excluded from production image
+[ ] Health endpoint implemented and tested
+[ ] DB backups scheduled and tested
+[ ] Monitoring and alerting configured
+[ ] Secrets stored in GitHub Secrets or vault
+[ ] Image scanning enabled
+[ ] CI pipeline green on main
+[ ] Rollback procedure documented and tested
+[ ] Load/health checks pass on staging
+[ ] Security scan results acceptable
+```
+
+---
+
+This document is ready to commit as `DOCS/CI_CD_SETUP.md`. It is self‑contained and provides copy‑ready configuration files, commands, and troubleshooting steps to onboard developers and operate the CodeIgniter Docker CI/CD pipeline.
